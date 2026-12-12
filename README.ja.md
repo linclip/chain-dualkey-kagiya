@@ -31,7 +31,7 @@ M5Stack Chain DualKey 用のカスタムファームウェアです。DualKey �
 
 ## インストール
 
-M5Burner での配布を準備中です。
+M5Burner の USER CUSTOM から「Kagiya」で検索して書き込めます。
 
 開発環境からは PlatformIO プロジェクトとしてビルド・書き込みできます（platformio.ini を参照）。
 
