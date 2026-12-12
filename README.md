@@ -31,7 +31,7 @@ The DualKey is meant to be used with the front slide switch facing **toward you*
 
 ## Installation
 
-Flash it with M5Burner: search for "Kagiya" in the USER CUSTOM section.
+Flash it with M5Burner: search for "Kagiya" in the firmware list (Chain DualKey).
 
 From a development environment, build and flash it as a PlatformIO project (see platformio.ini).
 
