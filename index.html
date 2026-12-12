@@ -94,6 +94,8 @@
         <td style="font-size:12px" id="monoNote">変更すると即反映・保存されます（「本体へ書き込む」は不要）</td></tr>
     <tr><td class="ev" id="pzOrientL">Puzzle の向き</td><td colspan="2"><span id="pzBusBL">左バス（BusB）</span> <select id="pzRotB"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select>　<span id="pzBusAL">右バス（BusA）</span> <select id="pzRotA"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select></td></tr>
     <tr><td class="ev" id="grotL">全体の向き</td><td colspan="2"><select id="grotSel"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select> <span style="font-size:12px" id="grotNote">変更すると即反映・保存されます</span></td></tr>
+    <tr><td class="ev" id="bleDispL">BLE時の表示機器</td><td colspan="2"><select id="bleDispSel"><option value="0">オフ</option><option value="1">切替時だけ点灯</option><option value="2">常時表示（顔）</option></select> <span style="font-size:12px" id="bleDispNote">変更すると即保存されます</span></td></tr>
+    <tr><td class="ev" id="bleBattL">電池</td><td colspan="2"><span id="bleBattVal">—</span>　<button id="btnBleClear">BLE登録を消去</button> <span style="font-size:12px" id="bleClearNote">次にBLEモードで起動したときに消去されます</span></td></tr>
   </table>
 </div>
 <div class="tabs" id="layerTabs"></div>
@@ -159,6 +161,14 @@ const STR = {
     chordLabel: "2ボタン同時押し",
     chordOptNone: "なにもしない", chordOptCycle: "次のレイヤーへ", chordOptRotate: "全体を90°回転する",
     globalOrient: "全体の向き", grotNote: "変更すると即反映・保存されます",
+    bleDisp: "BLE時の表示機器", bleDispOpts: ["オフ", "切替時だけ点灯", "常時表示（顔）"],
+    bleDispNote: "変更すると即保存されます",
+    bleBatt: "電池", bleClear: "BLE登録を消去",
+    bleClearNote: "次にBLEモードで起動したときに消去されます",
+    bleClearConfirm: "BLEのペアリング登録を消去しますか？\n（次にBLEモードで起動したときに消去され、再ペアリングが必要になります）",
+    logBleClear: "BLE登録の消去を予約しました（次回BLE起動時に消去）",
+    bleClearFail: "BLE登録消去の送信に失敗しました（{0}）",
+    battCharging: "充電中",
     rotSetFail: "全体の向きの送信に失敗しました（{0}）", logRotSet: "全体の向きを {0}° にしました",
     cycleLimitLabel: "巡回の上限",
     logProtoWarn: "警告: プロトコル版が {0} です。このページはプロトコル2（ファーム v0.3 以降）専用です。",
@@ -220,6 +230,14 @@ const STR = {
     chordLabel: "Both buttons together",
     chordOptNone: "Do nothing", chordOptCycle: "Next layer", chordOptRotate: "Rotate everything 90°",
     globalOrient: "Global orientation", grotNote: "Applied and saved immediately",
+    bleDisp: "Displays in BLE mode", bleDispOpts: ["Off", "Layer digit only", "Always on (face)"],
+    bleDispNote: "Saved immediately",
+    bleBatt: "Battery", bleClear: "Clear BLE pairing",
+    bleClearNote: "Cleared on the next BLE-mode boot",
+    bleClearConfirm: "Clear the BLE pairing?\n(It is cleared on the next BLE-mode boot; you will need to pair again.)",
+    logBleClear: "BLE pairing clear scheduled (applies on next BLE boot)",
+    bleClearFail: "Failed to send BLE pairing clear ({0})",
+    battCharging: "charging",
     rotSetFail: "Failed to send global orientation ({0})", logRotSet: "Global orientation set to {0}°",
     cycleLimitLabel: "Cycle up to layer",
     logProtoWarn: "Warning: protocol version is {0}. This page requires protocol 2 (firmware v0.3+).",
@@ -249,7 +267,7 @@ function t(k, ...args) {
 
 // ---- protocol constants (must match the firmware, format v2) ----
 const REPORT_ID = 6, REPORT_LEN = 32;
-const CMD = { INFO: 0x01, LIST: 0x02, READ: 0x03, WRITE: 0x04, COMMIT: 0x05, DEFAULTS: 0x06, GET_LAYER: 0x07, DISP_GET: 0x08, DISP_SET: 0x09, ORIENT: 0x0A, SET_LAYER: 0x0B, ROT_SET: 0x0C };
+const CMD = { INFO: 0x01, LIST: 0x02, READ: 0x03, WRITE: 0x04, COMMIT: 0x05, DEFAULTS: 0x06, GET_LAYER: 0x07, DISP_GET: 0x08, DISP_SET: 0x09, ORIENT: 0x0A, SET_LAYER: 0x0B, ROT_SET: 0x0C, BLE_CLEAR: 0x0D };
 const TYPE_NAMES = { 0x0003: "Chain Key", 0x0001: "Chain Encoder", 0x0004: "Chain Joystick", 0x0002: "Chain Angle", 0x000D: "Chain Mono", 0x000E: "Chain RGB" };
 const EVENT_CODES = {
   0x0003: [0],
@@ -293,7 +311,7 @@ let bodyModel = null;        // [layer][2] -> action
 let ledModel = { devIdle: 6, devPress: 40, bodyIdle: 22, bodyPress: 90 };
 let chordModeModel = 1;      // both-keys chord: 0 = nothing, 1 = cycle layer, 2 = rotate everything +90 deg
 let cycleLimitModel = 4;     // layer cycling wraps after this layer (1..4)
-let dispBri = { puzzle: 25, rgb: 15, mono: 3, pzRot: [0, 0], globalRot: 0 };  // display brightness + orientations (separate device settings, not in the blob)
+let dispBri = { puzzle: 25, rgb: 15, mono: 3, pzRot: [0, 0], globalRot: 0, bleDisp: 1 };  // display brightness + orientations (separate device settings, not in the blob)
 let unitModel = [];          // [{uidHex, type, used, actions: [layer][ev] -> action}]
 let curLayer = 0;
 let waiter = null;
@@ -341,7 +359,7 @@ function crc32(buf, len) {
 // for the next one. Idempotent requests are retried once after
 // a timeout (writes are offset-based, reads are pure queries).
 let rpcQueue = Promise.resolve();
-const RPC_IDEMPOTENT = new Set([CMD.INFO, CMD.LIST, CMD.READ, CMD.WRITE, CMD.GET_LAYER, CMD.DISP_GET, CMD.DISP_SET, CMD.SET_LAYER, CMD.ORIENT, CMD.ROT_SET]);
+const RPC_IDEMPOTENT = new Set([CMD.INFO, CMD.LIST, CMD.READ, CMD.WRITE, CMD.GET_LAYER, CMD.DISP_GET, CMD.DISP_SET, CMD.SET_LAYER, CMD.ORIENT, CMD.ROT_SET, CMD.BLE_CLEAR]);
 function onInputReport(e) {
   if (e.reportId !== REPORT_ID) return;
   const data = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength);
@@ -502,8 +520,9 @@ function factoryAction(layer, kind, sub, ev) {
 // ---- device operations ----
 async function fetchAll() {
   let r = await rpc(req32(CMD.INFO));
-  info = { proto: r[1], fw: r[2] + "." + r[3], layers: r[4], maxUnits: r[5],
-           cfgSize: r[6] | (r[7] << 8), userConfigured: r[8] };
+  info = { proto: r[1], fw: r[2] + "." + r[3], fwMinor: r[3], layers: r[4], maxUnits: r[5],
+           cfgSize: r[6] | (r[7] << 8), userConfigured: r[8],
+           battPct: r[10] || 0, battCharging: !!r[11] };
   if (info.proto !== 2) {
     log(t("logProtoWarn", info.proto));
   }
@@ -542,7 +561,8 @@ async function fetchAll() {
   log(t("logLoaded"));
   try {
     const pr = await rpc(req32(CMD.DISP_GET));
-    dispBri = { puzzle: pr[1], rgb: pr[2], mono: pr[3], pzRot: [pr[4] || 0, pr[5] || 0], globalRot: pr[6] || 0 };
+    dispBri = { puzzle: pr[1], rgb: pr[2], mono: pr[3], pzRot: [pr[4] || 0, pr[5] || 0], globalRot: pr[6] || 0,
+                bleDisp: (info.fwMinor >= 19 && pr[7] <= 2) ? pr[7] : 1 };
   } catch (e) { /* 古いファームでは未対応: 既定値のまま */ }
   await refreshLayerStatus();
   document.body.classList.remove("preview");
@@ -661,7 +681,7 @@ function render() {
   const sendDisp = async () => {
     if (!hidDevice) return;  // preview: nothing to send to
     try {
-      await rpc(req32(CMD.DISP_SET, (x) => { x[1] = dispBri.puzzle; x[2] = dispBri.rgb; x[3] = dispBri.mono; x[4] = dispBri.pzRot[0]; x[5] = dispBri.pzRot[1]; }));
+      await rpc(req32(CMD.DISP_SET, (x) => { x[1] = dispBri.puzzle; x[2] = dispBri.rgb; x[3] = dispBri.mono; x[4] = dispBri.pzRot[0]; x[5] = dispBri.pzRot[1]; x[6] = dispBri.bleDisp + 1; }));
       log(t("logDispUpdated", dispBri.puzzle, dispBri.rgb, dispBri.mono));
     } catch (e) {
       showError(t("logDispFail", e.message));
@@ -695,6 +715,25 @@ function render() {
       await rpc(req32(CMD.ROT_SET, (x) => { x[1] = dispBri.globalRot; }));
       log(t("logRotSet", dispBri.globalRot * 90));
     } catch (e) { showError(t("rotSetFail", e.message)); }
+  };
+  // BLE settings (firmware v0.19+; browsable in preview)
+  const bleSupported = !hidDevice || (info.fwMinor >= 19);
+  const bd = $("bleDispSel");
+  bd.value = String(dispBri.bleDisp);
+  bd.disabled = !bleSupported;
+  bd.onchange = () => { dispBri.bleDisp = Number(bd.value); sendDisp(); };
+  $("bleBattVal").textContent = (hidDevice && info.fwMinor >= 19)
+    ? info.battPct + "%" + (info.battCharging ? " / " + t("battCharging") : "")
+    : "—";
+  const bc = $("btnBleClear");
+  bc.disabled = !bleSupported;
+  bc.onclick = async () => {
+    if (!hidDevice) return;  // preview: nothing to send to
+    if (!confirm(t("bleClearConfirm"))) return;
+    try {
+      await rpc(req32(CMD.BLE_CLEAR));
+      log(t("logBleClear"));
+    } catch (e) { showError(t("bleClearFail", e.message)); }
   };
   for (const tabs of [$("layerTabs"), $("layerTabsBottom")]) {
     tabs.innerHTML = "";
@@ -915,6 +954,12 @@ function applyLang() {
   $("chordSel").options[2].textContent = t("chordOptRotate");
   $("grotL").textContent = t("globalOrient");
   $("grotNote").textContent = t("grotNote");
+  $("bleDispL").textContent = t("bleDisp");
+  $("bleDispNote").textContent = t("bleDispNote");
+  for (let i = 0; i < 3; i++) $("bleDispSel").options[i].textContent = t("bleDispOpts")[i];
+  $("bleBattL").textContent = t("bleBatt");
+  $("btnBleClear").textContent = t("bleClear");
+  $("bleClearNote").textContent = t("bleClearNote");
   $("cycleLimitLabel").textContent = t("cycleLimitLabel");
   $("noteText").innerHTML = t("noteHtml");
   $("uidToggleLabel").textContent = t("uidToggle");
@@ -961,4 +1006,3 @@ applyUidVisibility();
 </script>
 </body>
 </html>
-

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.20.0 — BLE support
+
+- BLE HID mode: flip the front switch to the left (BLE) position to use the DualKey wirelessly — keyboard, media keys and mouse, with all layers and assignments working as in USB mode
+- Pairing: with no stored bond the device advertises for pairing (body LEDs blink blue); afterwards it reconnects to the bonded host automatically. Clear the bond by holding both body keys for 5 seconds in BLE mode, or from the config page
+- Config page: new BLE section with the display-unit behaviour in BLE mode (off / layer digit only / always on), battery level with charging state, and a bond-clear button
+- Battery level is reported to the host over BLE
+- Fixed the body LED power drive: on battery power the LEDs were starved and showed dim red only
+
 ## v0.17.0 — First public release
 
 Initial public release of Kagiya, a custom firmware for the M5Stack Chain DualKey.

@@ -1,5 +1,5 @@
 /*
- * Kagiya — Chain DualKey Custom Firmware (v0.17.0)
+ * Kagiya — Chain DualKey Custom Firmware (v0.20.0)
  *
  * Custom firmware for the M5Stack Chain DualKey. The body keys
  * and chained Chain units (Key / Encoder / Joystick / Angle,
@@ -23,12 +23,29 @@
 #include "esp32-hal-tinyusb.h"  // usb_persist_restart() for bootloader entry
 #include <M5Chain.h>
 #include <Adafruit_NeoPixel.h>
+#include <NimBLEDevice.h>
+#include <NimBLEHIDDevice.h>
 
 // ---------------------------------------------------------------- pins
 static const int PIN_KEY1 = 0;
 static const int PIN_KEY2 = 17;
 static const int PIN_LED  = 21;
 static const int PIN_LED_PWR = 40;
+// Front slide switch, 3 positions (official pin map / sample):
+// GPIO8 HIGH = BLE position, GPIO7 HIGH = WIFI position, both
+// LOW = middle (battery off, runs on USB power only). Kagiya
+// treats the BLE position as BLE mode and everything else as
+// USB mode. Never drive these pins as outputs: the device
+// would not power off normally.
+static const int PIN_SW_BLE  = 8;
+static const int PIN_SW_WIFI = 7;
+static const int PIN_ADC_BAT  = 10;  // battery voltage sense
+static const int PIN_ADC_CHRG = 9;   // charging status sense
+static const int PIN_ADC_VBUS = 2;   // USB voltage sense
+
+// Operating mode, decided from the switch position at boot.
+// Flipping the switch restarts the device into the other mode.
+static bool g_bleMode = false;
 
 // ------------------------------------------------------- tuning values
 static const uint8_t BTN_PRESSED_LEVEL = 1;   // confirmed on hardware
@@ -290,6 +307,13 @@ static ActiveEntry g_active[MAX_ACTIVE];
 static uint32_t g_seqCounter = 0;
 static uint16_t g_consumerCurrent = 0;
 
+// BLE transport (implemented in the BLE section below). Report
+// builders above the transport stay shared between USB and BLE.
+static void bleSendKeyboard(const uint8_t report[8]);
+static void bleSendConsumer(uint16_t usage);
+static void bleSendMouse(uint8_t buttons, int8_t x, int8_t y, int8_t wheel);
+static uint8_t g_mouseSent = 0;  // button mask last sent (either transport)
+
 static void sendCombinedReport()
 {
     KeyReport r;
@@ -306,7 +330,8 @@ static void sendCombinedReport()
         for (int j = 0; j < n; j++) if (r.keys[j] == k) dup = true;
         if (!dup && n < 6) r.keys[n++] = k;
     }
-    Keyboard.sendReport(&r);
+    if (g_bleMode) bleSendKeyboard((const uint8_t *)&r);
+    else Keyboard.sendReport(&r);
 }
 
 static void updateConsumer()
@@ -320,7 +345,9 @@ static void updateConsumer()
         }
     }
     if (want != g_consumerCurrent) {
-        if (want != 0) Consumer.press(want);
+        if (g_bleMode) {
+            bleSendConsumer(want);
+        } else if (want != 0) Consumer.press(want);
         else Consumer.release();
         g_consumerCurrent = want;
     }
@@ -332,14 +359,22 @@ static void updateConsumer()
 // g_mouseJoyCount). One shared mask goes to the device.
 static uint8_t g_mouseActionButtons = 0;
 static int g_mouseJoyCount = 0;
-static uint8_t g_mouseSent = 0;
 static void applyMouseButtons()
 {
     uint8_t want = g_mouseActionButtons | (g_mouseJoyCount > 0 ? (uint8_t)MOUSE_LEFT : 0);
     if (want != g_mouseSent) {
         g_mouseSent = want;
-        Mouse.buttons(want);
+        if (g_bleMode) bleSendMouse(want, 0, 0, 0);
+        else Mouse.buttons(want);
     }
+}
+// Pointer motion / wheel, routed to the active transport. The
+// current button mask rides along on BLE (USBHIDMouse tracks
+// its own); g_mouseSent is kept in sync by applyMouseButtons().
+static void hidMouseMove(int8_t x, int8_t y, int8_t wheel = 0)
+{
+    if (g_bleMode) bleSendMouse(g_mouseSent, x, y, wheel);
+    else Mouse.move(x, y, wheel);
 }
 static void updateMouseButtons()
 {
@@ -413,7 +448,7 @@ static void pressAction(int source, Action a, unsigned long holdMs = 0, bool smi
         return;  // fires on press only; nothing is held
     }
     if (a.type == ACT_MOUSE_WHEEL) {
-        Mouse.move(0, 0, (int8_t)(a.code & 0xFF));
+        hidMouseMove(0, 0, (int8_t)(a.code & 0xFF));
         return;  // fires on press only; nothing is held
     }
     int slot = -1;
@@ -524,6 +559,318 @@ static void refreshBodyLeds()
                       (uint8_t)(c[2] * level / 255));
     }
     updateDisplays();
+}
+
+// ------------------------------------------------------------- BLE HID
+// BLE when the front switch is in the BLE position; everything
+// else is USB mode. Advertises openly; once a bond exists,
+// unbonded peers are rejected at connect time. Holding both
+// body keys for 5 s in BLE mode clears the bond (or use the
+// config page button, applied on the next BLE boot).
+// Input-unit LEDs stay off in BLE mode; display units follow
+// the bleDisp setting (off / layer digit only / always).
+static bool bothKeysHeld();  // defined with the body-key combo below
+
+static const uint8_t BLE_REPORT_MAP[] = {
+    // Keyboard, report ID 1
+    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01,
+    0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x08, 0x81, 0x02,              // modifiers
+    0x95, 0x01, 0x75, 0x08, 0x81, 0x01,              // reserved
+    0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05,
+    0x91, 0x02,                                      // LED output
+    0x95, 0x01, 0x75, 0x03, 0x91, 0x01,              // LED padding
+    0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xFF, 0x00,
+    0x05, 0x07, 0x19, 0x00, 0x2A, 0xFF, 0x00, 0x81, 0x00,  // 6 keys
+    0xC0,
+    // Consumer control, report ID 2 (16-bit usage)
+    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02,
+    0x19, 0x00, 0x2A, 0xFF, 0xFF, 0x15, 0x00,
+    0x27, 0xFF, 0xFF, 0x00, 0x00, 0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
+    0xC0,
+    // Mouse, report ID 3 (5 buttons, X / Y / wheel)
+    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x03,
+    0x09, 0x01, 0xA1, 0x00,
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01,
+    0x95, 0x05, 0x75, 0x01, 0x81, 0x02,              // buttons
+    0x95, 0x01, 0x75, 0x03, 0x81, 0x01,              // padding
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
+    0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
+    0xC0, 0xC0,
+};
+
+static NimBLEServer *g_bleServer = nullptr;
+static NimBLEHIDDevice *g_bleHid = nullptr;
+static NimBLECharacteristic *g_bleKbIn = nullptr;
+static NimBLECharacteristic *g_bleConsIn = nullptr;
+static NimBLECharacteristic *g_bleMouseIn = nullptr;
+static volatile bool g_bleConnected = false;
+static volatile uint8_t g_subMask = 0;  // CCCD subscriptions: kb=1 cons=2 mouse=4
+static volatile bool g_bleSvcChangedPending = false;
+static volatile unsigned long g_notifyOk = 0, g_notifyFail = 0;
+static volatile bool g_bleConnectEvent = false;
+static volatile bool g_bleDisconnectEvent = false;
+static uint16_t g_bleConnHandle = 0xFFFF;
+
+static void bleSendKeyboard(const uint8_t report[8])
+{
+    if (!g_bleConnected || !g_bleKbIn) return;
+    g_bleKbIn->setValue(report, 8);
+    if (g_bleKbIn->notify()) g_notifyOk = g_notifyOk + 1; else g_notifyFail = g_notifyFail + 1;
+}
+static void bleSendConsumer(uint16_t usage)
+{
+    if (!g_bleConnected || !g_bleConsIn) return;
+    uint8_t buf[2] = {(uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8)};
+    g_bleConsIn->setValue(buf, 2);
+    if (g_bleConsIn->notify()) g_notifyOk = g_notifyOk + 1; else g_notifyFail = g_notifyFail + 1;
+}
+static void bleSendMouse(uint8_t buttons, int8_t x, int8_t y, int8_t wheel)
+{
+    if (!g_bleConnected || !g_bleMouseIn) return;
+    uint8_t buf[4] = {buttons, (uint8_t)x, (uint8_t)y, (uint8_t)wheel};
+    g_bleMouseIn->setValue(buf, 4);
+    if (g_bleMouseIn->notify()) g_notifyOk = g_notifyOk + 1; else g_notifyFail = g_notifyFail + 1;
+}
+
+// Battery charge estimate from the sense pin (official
+// conversion: raw / 4095 * 3.3 * 1.51 volts).
+static float batteryVoltage()
+{
+    long sum = 0;
+    for (int i = 0; i < 8; i++) sum += analogRead(PIN_ADC_BAT);
+    return (sum / 8.0f) / 4095.0f * 3.3f * 1.51f;
+}
+static uint8_t batteryPercent()
+{
+    float v = batteryVoltage();
+    static const struct { float v; uint8_t pct; } curve[] = {
+        {4.20f, 100}, {4.10f, 90}, {4.00f, 80}, {3.90f, 65}, {3.80f, 50},
+        {3.70f, 35}, {3.60f, 20}, {3.50f, 10}, {3.40f, 5}, {3.30f, 0},
+    };
+    if (v >= curve[0].v) return 100;
+    for (int i = 1; i < 10; i++) {
+        if (v >= curve[i].v) {
+            float f = (v - curve[i].v) / (curve[i - 1].v - curve[i].v);
+            return (uint8_t)(curve[i].pct + f * (curve[i - 1].pct - curve[i].pct));
+        }
+    }
+    return 0;
+}
+
+static bool batteryCharging()
+{
+    float chrg = analogRead(PIN_ADC_CHRG) / 4095.0f * 3.3f;
+    return chrg >= 1.4f && chrg <= 1.8f;  // official example range
+}
+
+static void bleStartAdvertising()
+{
+    // Always advertise openly. Whitelist-filtered advertising
+    // breaks reconnection from hosts that connect with a
+    // resolvable private address (Windows): the ESP32 controller
+    // cannot match the RPA against the whitelist identity
+    // address, so connection requests are silently dropped.
+    // Instead, unbonded peers are rejected at connect time
+    // (see onConnect) once a bond exists.
+    NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+    adv->stop();
+    adv->setScanFilter(false, false);
+    adv->start();
+    int bonds = NimBLEDevice::getNumBonds();
+    Serial.printf("[BLE] advertising (%d bond%s)\n", bonds, bonds == 1 ? "" : "s");
+}
+
+class BleServerCallbacks : public NimBLEServerCallbacks {
+    void onConnect(NimBLEServer *server, NimBLEConnInfo &info) override
+    {
+        Serial.printf("[BLE] connect from %s (id %s, bonded=%d, enc=%d, bonds=%d)\n",
+                      info.getAddress().toString().c_str(),
+                      info.getIdAddress().toString().c_str(),
+                      info.isBonded() ? 1 : 0, info.isEncrypted() ? 1 : 0,
+                      NimBLEDevice::getNumBonds());
+        // Once paired, only the bonded host may stay connected:
+        // keystrokes must never go to a stranger. (With no bond
+        // stored, this connection is the pairing itself.)
+        if (NimBLEDevice::getNumBonds() > 0 &&
+            !NimBLEDevice::isBonded(info.getIdAddress())) {
+            Serial.println("[BLE] rejecting unbonded peer");
+            server->disconnect(info);
+            return;
+        }
+        g_bleConnHandle = info.getConnHandle();
+        g_bleConnected = true;
+        g_bleConnectEvent = true;
+        // Ask for encryption (bonded host) or pairing (new host)
+        // from our side: some hosts connect but never start
+        // security, and HID reports go nowhere unencrypted.
+        NimBLEDevice::startSecurity(g_bleConnHandle);
+        // Responsiveness first: ask for a short connection interval
+        // (7.5-15 ms, no slave latency).
+        server->updateConnParams(g_bleConnHandle, 6, 12, 0, 400);
+    }
+    void onDisconnect(NimBLEServer *server, NimBLEConnInfo &info, int reason) override
+    {
+        (void)server; (void)info;
+        g_bleConnected = false;
+        g_bleDisconnectEvent = true;
+        g_bleConnHandle = 0xFFFF;
+        Serial.printf("[BLE] disconnected (reason %d)\n", reason);
+        bleStartAdvertising();
+    }
+    void onAuthenticationComplete(NimBLEConnInfo &info) override
+    {
+        Serial.printf("[BLE] authentication complete (enc=%d, bonded=%d, bonds=%d)\n",
+                      info.isEncrypted() ? 1 : 0, info.isBonded() ? 1 : 0,
+                      NimBLEDevice::getNumBonds());
+        // Windows does not re-subscribe to HID report
+        // notifications on reconnect, and the stored CCCD is
+        // not restored on this stack, so input would go
+        // nowhere. A Service Changed indication makes Windows
+        // rediscover services and subscribe again.
+        if (info.isEncrypted()) g_bleSvcChangedPending = true;
+    }
+};
+
+// Log CCCD subscriptions: if the host never (re-)subscribes
+// after a reconnect, notifications are silently dropped.
+class BleReportCallbacks : public NimBLECharacteristicCallbacks {
+    void onSubscribe(NimBLECharacteristic *chr, NimBLEConnInfo &info, uint16_t subValue) override
+    {
+        (void)info;
+        const char *name = chr == g_bleKbIn ? "kb" : chr == g_bleConsIn ? "cons" : "mouse";
+        uint8_t bit = chr == g_bleKbIn ? 1 : chr == g_bleConsIn ? 2 : 4;
+        if (subValue) g_subMask |= bit; else g_subMask &= ~bit;
+        Serial.printf("[BLE] subscribe %s = %u\n", name, subValue);
+    }
+};
+
+static void bleBegin()
+{
+    NimBLEDevice::init("Kagiya");
+    // Enable host-based privacy (resolvable private addresses).
+    // Without it the peer's identity address is never resolved
+    // from its RPA, so stored CCCD subscriptions are not found
+    // on reconnect: the host thinks it is still subscribed, the
+    // device has CCCD=0, and HID notifications go nowhere
+    // (observed with Windows: conn=1 enc=1 sub=0).
+    NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RPA_PUBLIC_DEFAULT);
+    // Bond clear requested from the config page (USB mode)
+    // takes effect here, on the next BLE-mode boot.
+    {
+        Preferences prefs;
+        prefs.begin("dualkey", false);
+        if (prefs.getUChar("bleclr", 0)) {
+            prefs.putUChar("bleclr", 0);
+            NimBLEDevice::deleteAllBonds();
+            Serial.println("[BLE] bonds cleared (requested from config page)");
+        }
+        prefs.end();
+    }
+    NimBLEDevice::setSecurityAuth(true, false, true);  // bonding, no MITM, secure connections
+    NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+    g_bleServer = NimBLEDevice::createServer();
+    g_bleServer->setCallbacks(new BleServerCallbacks());
+    g_bleHid = new NimBLEHIDDevice(g_bleServer);
+    g_bleHid->setManufacturer("M5Stack");
+    g_bleHid->setPnp(0x02, 0x303A, 0x1001, 0x0110);
+    g_bleHid->setHidInfo(0x00, 0x01);
+    g_bleHid->setReportMap((uint8_t *)BLE_REPORT_MAP, sizeof(BLE_REPORT_MAP));
+    g_bleKbIn = g_bleHid->getInputReport(1);
+    g_bleHid->getOutputReport(1);  // keyboard LEDs (host writes; unused)
+    g_bleConsIn = g_bleHid->getInputReport(2);
+    g_bleMouseIn = g_bleHid->getInputReport(3);
+    // (services start with the GATT server when advertising begins)
+    g_bleHid->setBatteryLevel(batteryPercent());
+    NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+    adv->setAppearance(0x03C1);  // keyboard
+    adv->addServiceUUID(g_bleHid->getHidService()->getUUID());
+    adv->setName("Kagiya");
+    bleStartAdvertising();
+}
+
+static void bleClearBonds()
+{
+    Serial.println("[BLE] clearing bonds (both keys held 5 s)");
+    NimBLEDevice::deleteAllBonds();
+    if (g_bleConnected && g_bleConnHandle != 0xFFFF) {
+        g_bleServer->disconnect(g_bleConnHandle);
+    }
+    bleStartAdvertising();  // open for pairing again
+}
+
+// Per-loop BLE housekeeping: connect/disconnect state cleanup,
+// battery level refresh, advertising blink on the body LEDs.
+static void serviceBle()
+{
+    if (g_bleSvcChangedPending) {
+        g_bleSvcChangedPending = false;
+        if (g_bleConnected && g_bleServer) {
+            Serial.println("[BLE] sending service changed indication");
+            g_bleServer->sendServiceChangedIndication();
+        }
+    }
+    if (g_bleConnectEvent) {
+        g_bleConnectEvent = false;
+        refreshBodyLeds();
+        if (g_bleHid) g_bleHid->setBatteryLevel(batteryPercent());
+        uint8_t zero[8] = {0};  // clean state, nothing stuck
+        bleSendKeyboard(zero);
+        bleSendConsumer(0);
+        bleSendMouse(0, 0, 0, 0);
+        g_mouseSent = 0;
+        g_consumerCurrent = 0;
+    }
+    if (g_bleDisconnectEvent) {
+        g_bleDisconnectEvent = false;
+        for (int i = 0; i < MAX_ACTIVE; i++) g_active[i].used = false;
+        g_consumerCurrent = 0;
+        g_mouseSent = 0;
+        g_mouseActionButtons = 0;
+        g_mouseJoyCount = 0;
+    }
+    static unsigned long lastBattMs = 0;
+    if (millis() - lastBattMs > 30000) {
+        lastBattMs = millis();
+        if (g_bleHid) g_bleHid->setBatteryLevel(batteryPercent());
+    }
+    // Not connected: blink blue while waiting. The both-keys
+    // hold progress blink takes precedence.
+    static int lastBlinkPhase = -1;
+    if (!g_bleConnected && !bothKeysHeld()) {
+        int phase = (int)((millis() / 500) % 2);
+        if (phase != lastBlinkPhase) {
+            lastBlinkPhase = phase;
+            uint8_t v = phase ? 60 : 0;
+            setBodyLedRaw(0, 0, 0, v);
+            setBodyLedRaw(1, 0, 0, v);
+        }
+    } else {
+        lastBlinkPhase = -1;
+    }
+}
+
+// Front switch: BLE position or not. A stable move away from
+// the boot position restarts the device into the other mode.
+static bool switchInBlePosition() { return digitalRead(PIN_SW_BLE) == HIGH; }
+static void serviceSwitchFlip()
+{
+    static unsigned long changedSince = 0;
+    if (switchInBlePosition() == g_bleMode) {
+        changedSince = 0;
+        return;
+    }
+    if (changedSince == 0) {
+        changedSince = millis();
+        return;
+    }
+    if (millis() - changedSince >= 150) {
+        Serial.printf("[Mode] switch moved -> restarting into %s mode\n",
+                      g_bleMode ? "USB" : "BLE");
+        Serial.flush();
+        delay(50);
+        ESP.restart();
+    }
 }
 
 // ------------------------------------------------- factory defaults
@@ -734,7 +1081,8 @@ static void refreshUnitIndexes()
 
 static void setDeviceLed(Bus &bus, DevState &dev, bool bright)
 {
-    uint8_t v = scaleBri(bright ? g_cfg.ledDevPress : g_cfg.ledDevIdle);
+    // BLE mode: input-unit LEDs stay off (body LED only).
+    uint8_t v = g_bleMode ? 0 : scaleBri(bright ? g_cfg.ledDevPress : g_cfg.ledDevIdle);
     uint8_t rgb[3] = {v, v, v};
     uint8_t op = 0;
     bus.chain.setRGBValue(dev.id, 0, 1, rgb, 3, &op);
@@ -928,10 +1276,24 @@ static void pushDigitNow(Bus &bus, DevState &dev)
 // Show on one display unit what should be on it right now: the
 // layer digit during the 2 s window after a layer change, the
 // face otherwise. No bus traffic when already up to date.
+// In BLE mode the configured behaviour applies instead:
+// 0 = dark, 1 = digit window only, 2 = same as USB.
+static int displayMode();  // defined with the display settings below
+static void clearDisplay(Bus &bus, DevState &dev)
+{
+    uint8_t op = 0;
+    if (dev.type == CHAIN_MONO_TYPE_CODE) bus.chain.setMonoClear(dev.id, &op);
+    else if (dev.type == CHAIN_RGB_TYPE_CODE) bus.chain.setRGBClear(dev.id, &op);
+    dev.dispKind = 0;
+}
 static void refreshDisplay(Bus &bus, DevState &dev)
 {
+    int mode = displayMode();
+    if (mode == 0) return;  // dark (cleared at init)
     if ((long)(g_digitUntilMs - millis()) > 0) {
         if (dev.dispKind != 1 || dev.dispLayer != effLayer()) pushDigitNow(bus, dev);
+    } else if (mode == 1) {
+        if (dev.dispKind != 0) clearDisplay(bus, dev);  // digit window over
     } else {
         if (dev.dispKind != 2 || dev.faceVer != g_faceVer || dev.dispLayer != effLayer()) {
             pushFaceFrame(bus, dev);
@@ -959,8 +1321,10 @@ struct DispSettings {
     uint8_t mono;   // 0..7 (level)
     uint8_t pzRot[2];  // Puzzle orientation per bus, 0..3 (x90 deg)
     uint8_t globalRot; // whole-setup rotation, 0..3 (x90 deg, v0.16.0)
+    uint8_t bleDisp;   // display units in BLE mode (v0.20.0):
+                       // 0=off, 1=layer digit only, 2=always (face)
 };
-static DispSettings g_disp = {0xD1, 25, 15, 3, {0, 0}, 0};
+static DispSettings g_disp = {0xD1, 25, 15, 3, {0, 0}, 0, 1};
 
 static void dispSettingsLoad()
 {
@@ -968,7 +1332,7 @@ static void dispSettingsLoad()
     prefs.begin("dualkey", true);
     DispSettings tmp = g_disp;
     size_t dl = prefs.getBytesLength("disp");
-    if ((dl == sizeof(tmp) || dl == 6 || dl == 4) &&
+    if ((dl == sizeof(tmp) || dl == 7 || dl == 6 || dl == 4) &&
         prefs.getBytes("disp", &tmp, dl) == dl && tmp.magic == 0xD1) {
         g_disp = tmp;  // shorter blobs (v0.7-v0.15) leave the newer fields at 0
     } else if (prefs.isKey("pzbri")) {
@@ -981,6 +1345,7 @@ static void dispSettingsLoad()
     if (g_disp.pzRot[0] > 3) g_disp.pzRot[0] = 0;
     if (g_disp.pzRot[1] > 3) g_disp.pzRot[1] = 0;
     if (g_disp.globalRot > 3) g_disp.globalRot = 0;
+    if (g_disp.bleDisp > 2) g_disp.bleDisp = 1;
     g_globalRot = g_disp.globalRot;
 }
 static void dispSettingsSave()
@@ -990,6 +1355,9 @@ static void dispSettingsSave()
     prefs.putBytes("disp", &g_disp, sizeof(g_disp));
     prefs.end();
 }
+// Effective display behaviour: USB mode is always "always";
+// BLE mode follows the configured bleDisp setting.
+static int displayMode() { return g_bleMode ? g_disp.bleDisp : 2; }
 static Adafruit_NeoPixel g_puzzle[2] = {
     Adafruit_NeoPixel(64, 6, NEO_GRB + NEO_KHZ800),
     Adafruit_NeoPixel(64, 48, NEO_GRB + NEO_KHZ800),
@@ -1055,11 +1423,19 @@ static uint32_t g_pzFaceVer[2] = {0, 0};
 
 static void refreshPuzzle(int busIdx)
 {
+    int mode = displayMode();
+    if (mode == 0) return;  // dark (cleared at init)
     if ((long)(g_digitUntilMs - millis()) > 0) {
         if (g_pzKind[busIdx] != 1 || g_pzLayer[busIdx] != effLayer()) {
             drawPuzzleDigit(busIdx);
             g_pzKind[busIdx] = 1;
             g_pzLayer[busIdx] = effLayer();
+        }
+    } else if (mode == 1) {
+        if (g_pzKind[busIdx] != 0) {  // digit window over
+            g_puzzle[busIdx].clear();
+            g_puzzle[busIdx].show();
+            g_pzKind[busIdx] = 0;
         }
     } else if (g_pzKind[busIdx] != 2 || g_pzFaceVer[busIdx] != g_faceVer ||
                g_pzLayer[busIdx] != effLayer()) {
@@ -1077,7 +1453,12 @@ static void enterPuzzleMode(int busIdx)
     g_puzzle[busIdx].begin();
     g_puzzle[busIdx].setBrightness(scaleBri(g_disp.puzzle));
     g_pzKind[busIdx] = 0;
-    refreshPuzzle(busIdx);
+    if (displayMode() == 0) {  // dark
+        g_puzzle[busIdx].clear();
+        g_puzzle[busIdx].show();
+    } else {
+        refreshPuzzle(busIdx);
+    }
     Serial.printf("[%s] no Chain devices -> Puzzle display mode\n", bus.name);
 }
 
@@ -1270,6 +1651,10 @@ static void initDisplay(int busIdx, Bus &bus, DevState &dev)
         bus.chain.setRGBBrightness(dev.id, (uint8_t)(g_disp.rgb * g_briPct / 100), &op);
         bus.chain.setRGBRotation(dev.id, (rgb_rotation_t)(rot / 90), &op);
     }
+    if (displayMode() == 0) {  // dark: clear any leftover image
+        clearDisplay(bus, dev);
+        return;
+    }
     dev.dispKind = 0;  // force a full redraw under the new settings
     refreshDisplay(bus, dev);
 }
@@ -1378,7 +1763,7 @@ static void enumerateBus(int busIdx)
         }
         if (isSupported(dev.type)) {
             uint8_t op = 0;
-            bus.chain.setRGBLight(dev.id, 50, &op);
+            bus.chain.setRGBLight(dev.id, g_bleMode ? 0 : 50, &op);
             setDeviceLed(bus, dev, false);
             // Pause the unit's own click detection: its LED fade overlay
             // (click=green / double=blue / long=red, full brightness) is
@@ -1601,7 +1986,7 @@ static void pollJoystickDevice(int busIdx, Bus &bus, int devIdx)
                     dev.mouseAccY -= my;
                     if (mx > 127) mx = 127; else if (mx < -127) mx = -127;
                     if (my > 127) my = 127; else if (my < -127) my = -127;
-                    Mouse.move((int8_t)mx, (int8_t)my);
+                    hidMouseMove((int8_t)mx, (int8_t)my);
                 }
             }
         } else {
@@ -1696,6 +2081,8 @@ static void pollBodyKeys()
 // ------------------------------------------- download mode entry (both keys)
 static unsigned long g_bothPressedSince = 0;
 static bool g_bootloaderTriggered = false;
+static bool g_bondClearDone = false;  // BLE 5 s hold fired this episode
+static bool bothKeysHeld() { return g_bothPressedSince != 0; }
 
 static void enterDownloadMode()
 {
@@ -1726,6 +2113,7 @@ static void checkBootloaderCombo()
     if (!both) {
         if (g_bothPressedSince != 0 && !g_bootloaderTriggered) refreshBodyLeds();
         g_bothPressedSince = 0;
+        g_bondClearDone = false;
         return;
     }
     releaseSource(SRC_BODY_KEY1);
@@ -1737,8 +2125,9 @@ static void checkBootloaderCombo()
         // What it does is configurable in the config page (chordMode):
         // cycle the layer, rotate the whole setup by +90 deg, or
         // nothing. Fires once per press episode; individual body
-        // actions stay suppressed while both keys are held. The
-        // 3 s download-mode hold below always stays active.
+        // actions stay suppressed while both keys are held. In
+        // USB mode the 3 s download-mode hold below stays active;
+        // in BLE mode a 5 s hold clears the bond instead.
         int cm = chordMode();
         if (cm == 1) {
             cycleLayer();
@@ -1755,7 +2144,25 @@ static void checkBootloaderCombo()
         setBodyLedMono(0, v);
         setBodyLedMono(1, v);
     }
-    if (held >= 3000) enterDownloadMode();
+    if (g_bleMode) {
+        // BLE mode: 5 s hold clears the bond instead of entering
+        // download mode (that stays a USB-mode gesture; Key1 held
+        // while plugging USB always works regardless of mode).
+        if (held >= 5000 && !g_bondClearDone) {
+            g_bondClearDone = true;
+            bleClearBonds();
+            for (int i = 0; i < 3; i++) {  // confirmation blink
+                setBodyLedMono(0, 140);
+                setBodyLedMono(1, 140);
+                delay(120);
+                setBodyLedMono(0, 0);
+                setBodyLedMono(1, 0);
+                delay(120);
+            }
+        }
+    } else if (held >= 3000) {
+        enterDownloadMode();
+    }
 }
 
 // ------------------------------------------- WebHID config protocol
@@ -1778,7 +2185,7 @@ static void checkBootloaderCombo()
 static const uint8_t CMD_INFO = 0x01, CMD_LIST = 0x02, CMD_READ = 0x03, CMD_WRITE = 0x04,
                      CMD_COMMIT = 0x05, CMD_DEFAULTS = 0x06, CMD_GET_LAYER = 0x07,
                      CMD_DISP_GET = 0x08, CMD_DISP_SET = 0x09, CMD_ORIENT_PREVIEW = 0x0A,
-                     CMD_SET_LAYER = 0x0B, CMD_ROT_SET = 0x0C;
+                     CMD_SET_LAYER = 0x0B, CMD_ROT_SET = 0x0C, CMD_BLE_CLEAR = 0x0D;
 
 // Build the config image the page should see: the live table, with
 // factory defaults materialized for connected units that have no stored
@@ -1846,14 +2253,16 @@ static void handleVendorReport(const uint8_t *req)
         case CMD_INFO: {
             resp[1] = 2;  // protocol version
             resp[2] = 0;  // fw major
-            resp[3] = 17;  // fw minor
+            resp[3] = 20;  // fw minor
             resp[4] = NUM_LAYERS;
             resp[5] = MAX_UNITS;
             uint16_t sz = sizeof(Config);
             resp[6] = sz & 0xFF;
             resp[7] = sz >> 8;
             resp[8] = g_cfg.userConfigured;
-            resp[9] = 0;  // fw patch level (v0.17.0)
+            resp[9] = 0;  // fw patch level (v0.20.0)
+            resp[10] = batteryPercent();
+            resp[11] = batteryCharging() ? 1 : 0;
             break;
         }
         case CMD_LIST: {
@@ -1992,6 +2401,18 @@ static void handleVendorReport(const uint8_t *req)
             resp[4] = g_disp.pzRot[0];
             resp[5] = g_disp.pzRot[1];
             resp[6] = (uint8_t)g_globalRot;
+            resp[7] = g_disp.bleDisp;
+            break;
+        }
+        case CMD_BLE_CLEAR: {
+            // Schedule a bond clear for the next BLE-mode boot
+            // (the BLE stack is not running in USB mode).
+            Preferences prefs;
+            prefs.begin("dualkey", false);
+            prefs.putUChar("bleclr", 1);
+            prefs.end();
+            resp[1] = 0;
+            Serial.println("[BLE] bond clear scheduled for next BLE boot");
             break;
         }
         case CMD_ROT_SET: {
@@ -2010,6 +2431,9 @@ static void handleVendorReport(const uint8_t *req)
             g_disp.mono = req[3] > MONO_LVL_MAX ? MONO_LVL_MAX : req[3];
             g_disp.pzRot[0] = req[4] > 3 ? 0 : req[4];
             g_disp.pzRot[1] = req[5] > 3 ? 0 : req[5];
+            // req[6] = BLE display behaviour + 1 (0 = unchanged,
+            // so older pages that send 0 here cannot reset it)
+            if (req[6] >= 1 && req[6] <= 3) g_disp.bleDisp = req[6] - 1;
             dispSettingsSave();
             applyDispSettings();
             resp[1] = 0;
@@ -2078,9 +2502,20 @@ void setup()
 {
     pinMode(PIN_KEY1, INPUT_PULLUP);
     pinMode(PIN_KEY2, INPUT_PULLUP);
+    pinMode(PIN_SW_BLE, INPUT);
+    pinMode(PIN_SW_WIFI, INPUT);
     pinMode(PIN_LED_PWR, OUTPUT);
-    digitalWrite(PIN_LED_PWR, HIGH);
+    // LED power switch is a P-channel MOSFET on the VIN rail
+    // with the gate pulled up to VIN: LOW turns it fully on.
+    // Driving it HIGH (3.3 V) barely opens it when VIN is the
+    // battery voltage, starving the LEDs (dim, red only).
+    digitalWrite(PIN_LED_PWR, LOW);
     g_bodyLeds.begin();
+
+    // Mode from the front switch: BLE position -> BLE mode,
+    // middle / WIFI position -> USB mode.
+    delay(10);
+    g_bleMode = switchInBlePosition();
 
     g_bodyKeys[0].pin = PIN_KEY1;
     g_bodyKeys[0].src = SRC_BODY_KEY1;
@@ -2092,16 +2527,24 @@ void setup()
 
     USB.productName("DualKey Custom");
     USB.manufacturerName("M5Stack");
-    Keyboard.begin();
-    Consumer.begin();
-    Mouse.begin();
-    VendorHID.begin();
+    if (!g_bleMode) {
+        Keyboard.begin();
+        Consumer.begin();
+        Mouse.begin();
+        VendorHID.begin();
+    }
+    // USB starts either way: in BLE mode only the CDC serial
+    // console enumerates (handy for logs while charging).
     USB.begin();
     Serial.begin(115200);
     delay(1500);
 
     Serial.println();
-    Serial.println("=== Kagiya v0.15.3 (Chain DualKey custom FW) ===");
+    Serial.printf("=== Kagiya v0.20.0 (Chain DualKey custom FW, %s mode) ===\n",
+                  g_bleMode ? "BLE" : "USB");
+    Serial.printf("[Mode] switch GPIO8(BLE)=%d GPIO7(WIFI)=%d battery=%u%%\n",
+                  digitalRead(PIN_SW_BLE), digitalRead(PIN_SW_WIFI), batteryPercent());
+    if (g_bleMode) bleBegin();
     refreshBodyLeds();
 
     g_buses[0].name = "BusA(5/6)";
@@ -2121,14 +2564,39 @@ void setup()
         if (g_buses[b].count == 0) enterPuzzleMode(b);
     }
     g_lastRescanMs = millis();
+    // BLE digit-only display: show the layer once at boot.
+    if (g_bleMode && g_disp.bleDisp == 1) g_digitUntilMs = millis() + 2000;
     Serial.println("setup done.");
 }
 
 void loop()
 {
+    serviceSwitchFlip();
+    // Battery diagnostics (also feeds stage-3 power tuning):
+    // raw sense values every 10 s on the serial console.
+    static unsigned long lastBattLogMs = 0;
+    if (millis() - lastBattLogMs > 10000) {
+        lastBattLogMs = millis();
+        float chrg = analogRead(PIN_ADC_CHRG) / 4095.0f * 3.3f;
+        float vbus = analogRead(PIN_ADC_VBUS) / 4095.0f * 3.3f * 1.51f;
+        Serial.printf("[Batt] %.2f V (%u%%) chrg=%.2f vbus=%.2f\n",
+                      batteryVoltage(), batteryPercent(), chrg, vbus);
+        if (g_bleMode && g_bleServer) {
+            int enc = -1;
+            if (g_bleConnected && g_bleConnHandle != 0xFFFF) {
+                enc = g_bleServer->getPeerInfoByHandle(g_bleConnHandle).isEncrypted() ? 1 : 0;
+            }
+            Serial.printf("[BLE] status: conn=%u enc=%d adv=%d bonds=%d sub=%u ntf=%lu/%lu\n",
+                          g_bleServer->getConnectedCount(), enc,
+                          NimBLEDevice::getAdvertising()->isAdvertising() ? 1 : 0,
+                          NimBLEDevice::getNumBonds(), g_subMask,
+                          g_notifyOk, g_notifyFail);
+        }
+    }
     pollBodyKeys();
     checkBootloaderCombo();
-    pollVendor();
+    if (!g_bleMode) pollVendor();
+    else serviceBle();
     pollBus(0);
     pollBus(1);
     pollAngleRoles();
