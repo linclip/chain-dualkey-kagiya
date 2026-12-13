@@ -64,7 +64,7 @@
 
 <div id="errBanner" style="display:none; background:#fdecec; border:1px solid #d9534f; color:#7a1f1f; padding:10px 14px; border-radius:8px; font-size:13px; margin-bottom:12px"></div>
 
-<div id="previewNote" class="warn">プレビュー表示中です。DualKey を接続するまで設定は変更できません（接続すると本体の設定が読み込まれます）。UNIT の設定は接続後に表示されます。</div>
+<div id="previewNote" class="warn">プレビュー表示中です。DualKey を接続するまで設定は変更できません（接続すると本体の設定が読み込まれます）。モジュールの設定は接続後に表示されます。</div>
 
 <div class="bar" id="layerSetRow" style="display:none">
   <span id="layerSetLabel">本体のレイヤーを切り替える</span>
@@ -79,10 +79,10 @@
 <div class="dev" id="ledPanel" style="display:none">
   <h3 id="ledTitle">LED の明るさ</h3>
   <table>
-    <tr><td class="ev" id="ledDevIdleL">UNIT（通常時）</td><td><input type="range" min="0" max="255" step="1" data-led="devIdle"> <span data-ledval="devIdle"></span></td>
-        <td class="ev" id="ledDevPressL">UNIT（押したとき）</td><td><input type="range" min="0" max="255" step="1" data-led="devPress"> <span data-ledval="devPress"></span></td></tr>
     <tr><td class="ev" id="ledBodyIdleL">本体（通常時）</td><td><input type="range" min="0" max="255" step="1" data-led="bodyIdle"> <span data-ledval="bodyIdle"></span></td>
         <td class="ev" id="ledBodyPressL">本体（押したとき）</td><td><input type="range" min="0" max="255" step="1" data-led="bodyPress"> <span data-ledval="bodyPress"></span></td></tr>
+    <tr><td class="ev" id="ledDevIdleL">モジュール（通常時）</td><td><input type="range" min="0" max="255" step="1" data-led="devIdle"> <span data-ledval="devIdle"></span></td>
+        <td class="ev" id="ledDevPressL">モジュール（押したとき）</td><td><input type="range" min="0" max="255" step="1" data-led="devPress"> <span data-ledval="devPress"></span></td></tr>
   </table>
   <h3 style="margin-top:14px" id="dispTitle">表示機器の明るさ</h3>
   <table>
@@ -122,7 +122,7 @@ const STR = {
     connect: "接続", read: "読み込む", write: "本体へ書き込む", defaults: "既定に戻す",
     notConnected: "未接続", connectedTo: "接続中: {0}",
     ledBrightness: "LED の明るさ",
-    unitIdle: "UNIT（通常時）", unitPress: "UNIT（押したとき）",
+    unitIdle: "モジュール（通常時）", unitPress: "モジュール（押したとき）",
     bodyIdle: "本体（通常時）", bodyPress: "本体（押したとき）",
     dispBrightness: "表示機器の明るさ",
     pzNote: "公式推奨 10%（=25）まで",
@@ -157,7 +157,7 @@ const STR = {
     layerSetFail: "レイヤー切替に失敗しました（{0}）",
     defaultsConfirm: "編集内容を工場既定に置き換えますか？\n（本体へは「本体へ書き込む」を押すまで反映されません）",
     defaultsLoaded: "工場既定を画面に読み込みました（書き込むまで本体は変わりません）",
-    previewNote: "プレビュー表示中です。接続すると本体の設定が読み込まれます。表示されている UNIT は全機種のサンプル（工場既定）です。ドロップダウンを開いて選択肢を確認できますが、変更は保存されません。",
+    previewNote: "プレビュー表示中です。接続すると本体の設定が読み込まれます。表示されているモジュールは全機種のサンプル（工場既定）です。ドロップダウンを開いて選択肢を確認できますが、変更は保存されません。",
     chordLabel: "2ボタン同時押し",
     chordOptNone: "なにもしない", chordOptCycle: "次のレイヤーへ", chordOptRotate: "全体を90°回転する",
     globalOrient: "全体の向き", grotNote: "変更すると即反映・保存されます",
@@ -182,7 +182,7 @@ const STR = {
     logWritten: "書き込み完了。本体に保存されました",
     errTimeout: "応答タイムアウト (cmd=0x{0})",
     errWrite: "WRITE 失敗 (offset={0})", errCommit: "COMMIT 失敗（CRC不一致など）",
-    noteHtml: "割り当ては UNIT の固有ID（UID）に紐付けて保存されます。チェーンの順番を変えたり、反対側のバスに挿したりしても、その UNIT の割り当てが付いてきます。<br><span class=\"tag ex\">A3F9C2</span> のような表示は UID の末尾6桁です。UNIT 本体に同じ数字のシールを貼ると見分けやすくなります。<br>書き込みは本体のフラッシュ（NVS）に保存され、即時反映されます。登録できる UNIT は最大16台です。<br>Joystick や表示系 UNIT の「向き」は、標準の置き方から時計回りにどれだけ回して置くかの設定です（挿したバスによる補正は自動で入るので、左右どちらのバスでも同じ値で使えます）。<br>Joystick の「スティック」はレイヤーごとに設定できます。「マウス移動」にしたレイヤーでは、傾きでポインタが動き、プッシュが左クリックになります（そのレイヤーの方向・プッシュのキー割り当ては使いません）。割り当ての「マウス（クリック）」は押している間ボタンを保持するのでドラッグできます。「マウス（スクロール）」は押すたびに1ノッチで、Encoder の回転に割り当てるとホイールのように使えます。<br>記号キーなどの割り当ては、接続先 PC のキーボード配列設定に従います（US配列のコードで送信します）。",
+    noteHtml: "割り当てはモジュールの固有ID（UID）に紐付けて保存されます。チェーンの順番を変えたり、反対側のバスに挿したりしても、そのモジュールの割り当てが付いてきます。<br><span class=\"tag ex\">A3F9C2</span> のような表示は UID の末尾6桁です。モジュール本体に同じ数字のシールを貼ると見分けやすくなります。<br>書き込みは本体のフラッシュ（NVS）に保存され、即時反映されます。登録できるモジュールは最大16台です。<br>Joystick や表示系モジュールの「向き」は、標準の置き方から時計回りにどれだけ回して置くかの設定です（挿したバスによる補正は自動で入るので、左右どちらのバスでも同じ値で使えます）。<br>Joystick の「スティック」はレイヤーごとに設定できます。「マウス移動」にしたレイヤーでは、傾きでポインタが動き、プッシュが左クリックになります（そのレイヤーの方向・プッシュのキー割り当ては使いません）。割り当ての「マウス（クリック）」は押している間ボタンを保持するのでドラッグできます。「マウス（スクロール）」は押すたびに1ノッチで、Encoder の回転に割り当てるとホイールのように使えます。<br>記号キーなどの割り当ては、接続先 PC のキーボード配列設定に従います（US配列のコードで送信します）。",
   },
   en: {
     title: "Kagiya — Chain DualKey Settings",
@@ -191,7 +191,7 @@ const STR = {
     connect: "Connect", read: "Read", write: "Write to device", defaults: "Factory defaults",
     notConnected: "Not connected", connectedTo: "Connected: {0}",
     ledBrightness: "LED brightness",
-    unitIdle: "Unit (idle)", unitPress: "Unit (pressed)",
+    unitIdle: "Module (idle)", unitPress: "Module (pressed)",
     bodyIdle: "Body (idle)", bodyPress: "Body (pressed)",
     dispBrightness: "Display brightness",
     pzNote: "Official recommendation: up to 10% (25)",
@@ -226,7 +226,7 @@ const STR = {
     layerSetFail: "Layer switch failed ({0})",
     defaultsConfirm: "Replace the editor contents with factory defaults?\n(The device is not changed until you press \"Write to device\".)",
     defaultsLoaded: "Factory defaults loaded into the editor (device unchanged until you write)",
-    previewNote: "Preview mode: connecting loads the device's own settings. The units below are samples of every type with factory defaults — you can open the dropdowns to browse the options, but nothing is saved.",
+    previewNote: "Preview mode: connecting loads the device's own settings. The modules below are samples of every type with factory defaults — you can open the dropdowns to browse the options, but nothing is saved.",
     chordLabel: "Both buttons together",
     chordOptNone: "Do nothing", chordOptCycle: "Next layer", chordOptRotate: "Rotate everything 90°",
     globalOrient: "Global orientation", grotNote: "Applied and saved immediately",
@@ -241,7 +241,7 @@ const STR = {
     rotSetFail: "Failed to send global orientation ({0})", logRotSet: "Global orientation set to {0}°",
     cycleLimitLabel: "Cycle up to layer",
     logProtoWarn: "Warning: protocol version is {0}. This page requires protocol 2 (firmware v0.3+).",
-    logInfo: "Firmware v{0} / layers {1} / unit slots {2} / config {3} bytes / {4}",
+    logInfo: "Firmware v{0} / layers {1} / module slots {2} / config {3} bytes / {4}",
     userCfg: "user settings", factoryCfg: "factory defaults (dynamic)",
     devLine: "{0} #{1}: {2}{3}", noUid: " (no UID)",
     logLoaded: "Settings loaded",
@@ -251,7 +251,7 @@ const STR = {
     logWritten: "Written and saved to the device",
     errTimeout: "Response timeout (cmd=0x{0})",
     errWrite: "WRITE failed (offset={0})", errCommit: "COMMIT failed (CRC mismatch etc.)",
-    noteHtml: "Assignments are stored against each unit's unique ID (UID), so they follow the unit even if you reorder the chain or move it to the other bus.<br>The tag such as <span class=\"tag ex\">A3F9C2</span> shows the last 6 digits of the UID. Putting a matching sticker on the unit helps tell them apart.<br>Settings are written to the device's flash (NVS) and take effect immediately. Up to 16 units can be registered.<br>\"Orientation\" for Joysticks and display units is how far clockwise the unit is rotated from its standard mounting (bus compensation is automatic, so the same value works on either bus).<br>The Joystick \"Stick\" mode is set per layer. In a \"Mouse move\" layer, tilting moves the pointer and pushing is the left click (that layer's direction/push key assignments are not used). A \"Mouse (click)\" assignment holds the button while pressed, so dragging works. \"Mouse (scroll)\" sends one notch per press; assigning it to the Encoder's rotation makes it act like a wheel.<br>Symbol keys follow the host PC's keyboard layout (sent as US-layout codes).",
+    noteHtml: "Assignments are stored against each module's unique ID (UID), so they follow the module even if you reorder the chain or move it to the other bus.<br>The tag such as <span class=\"tag ex\">A3F9C2</span> shows the last 6 digits of the UID. Putting a matching sticker on the module helps tell them apart.<br>Settings are written to the device's flash (NVS) and take effect immediately. Up to 16 modules can be registered.<br>\"Orientation\" for Joysticks and display modules is how far clockwise the module is rotated from its standard mounting (bus compensation is automatic, so the same value works on either bus).<br>The Joystick \"Stick\" mode is set per layer. In a \"Mouse move\" layer, tilting moves the pointer and pushing is the left click (that layer's direction/push key assignments are not used). A \"Mouse (click)\" assignment holds the button while pressed, so dragging works. \"Mouse (scroll)\" sends one notch per press; assigning it to the Encoder's rotation makes it act like a wheel.<br>Symbol keys follow the host PC's keyboard layout (sent as US-layout codes).",
   },
 };
 let lang = (() => {

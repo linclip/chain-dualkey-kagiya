@@ -1,12 +1,12 @@
 # Kagiya — Chain DualKey Custom Firmware
 
-Custom firmware for the M5Stack Chain DualKey. It turns the DualKey and its connected Chain units into a freely assignable macropad (macro keypad / one-handed keypad) for shortcuts and media control.
+Custom firmware for the M5Stack Chain DualKey. It turns the DualKey and its connected Chain modules into a freely assignable macropad (macro keypad / one-handed keypad) for shortcuts and media control.
 
-With the official firmware, units chained to the DualKey can only be assigned preset key combinations — a plain letter key such as A–Z, or an arbitrary combination with modifier keys, cannot be assigned. Kagiya lets you assign any key, media key, mouse action or layer action to the body keys and to every connected Chain unit. Configuration is done from a browser over WebHID and is stored on the device: just plug in a USB cable and open the page, with no Wi-Fi connection or app installation needed (the official firmware requires joining the device's Wi-Fi access point to change settings).
+With the official firmware, modules chained to the DualKey can only be assigned preset key combinations — a plain letter key such as A–Z, or an arbitrary combination with modifier keys, cannot be assigned. Kagiya lets you assign any key, media key, mouse action or layer action to the body keys and to every connected Chain module. Configuration is done from a browser over WebHID and is stored on the device: just plug in a USB cable and open the page, with no Wi-Fi connection or app installation needed (the official firmware requires joining the device's Wi-Fi access point to change settings).
 
 [Japanese README](README.ja.md)
 
-![Kagiya with Chain units and the configuration page](docs/Kagiya-dualkey.jpg)
+![Kagiya with Chain modules and the configuration page](docs/Kagiya-dualkey.jpg)
 
 ## Features
 
@@ -15,16 +15,16 @@ With the official firmware, units chained to the DualKey can only be assigned pr
 - Assignable actions: ordinary keys (with modifier combinations), media keys, mouse (click-and-hold, wheel), and layer actions
 - Whole-setup rotation in 90° steps, from the both-keys press or an assigned key
 - Chain Encoder push detects double-click, assignable separately from the single push
-- Units are identified by their hardware UID, so assignments follow a unit wherever it is plugged in
-- Supported units: Chain Key / Chain Encoder / Chain Joystick / Chain Angle / Chain RGB / Chain Mono / Unit Puzzle
+- Modules are identified by their hardware UID, so assignments follow a module wherever it is plugged in
+- Supported modules: Chain Key / Chain Encoder / Chain Joystick / Chain Angle / Chain RGB / Chain Mono / Unit Puzzle
 - Chain Angle can take a role: brightness master or layer select
-- Display units (RGB / Mono / Puzzle) show the layer number and an 8×8 face
-- LED brightness (body / units / displays) is adjustable from the config page
+- Display modules (RGB / Mono / Puzzle) show the layer number and an 8×8 face
+- LED brightness (body / modules / displays) is adjustable from the config page
 - The config page switches between Japanese and English
 
 ## Orientation
 
-The DualKey is meant to be used with the front slide switch facing **toward you** and the USB connector at the **back**. Each unit's orientation setting (0° / 90° / 180° / 270°) is specified as a rotation relative to this standard placement.
+The DualKey is meant to be used with the front slide switch facing **toward you** and the USB connector at the **back**. Each module's orientation setting (0° / 90° / 180° / 270°) is specified as a rotation relative to this standard placement.
 
 ## BLE mode
 
@@ -32,7 +32,7 @@ The front slide switch selects the mode: the **left end is BLE**, and the middle
 
 Pairing: with no stored bond, the body LEDs blink blue and the device appears as "Kagiya" in the host's Bluetooth settings. After pairing, it reconnects automatically whenever it is switched to BLE. To pair with a different host, clear the bond first by holding both body keys for 5 seconds in BLE mode, or with the button on the config page (which takes effect on the next BLE boot).
 
-In BLE mode the input-unit LEDs stay off and only the body LEDs show the layer colour. Display units can be set to off, layer-digit only (the default), or always on, from the config page. The battery level is reported to the host. Configuration itself is done over USB.
+In BLE mode the input-module LEDs stay off and only the body LEDs show the layer colour. Display modules can be set to off, layer-digit only (the default), or always on, from the config page. The battery level is reported to the host. Configuration itself is done over USB.
 
 ## Requirements
 
@@ -58,7 +58,7 @@ Open the config page in Chrome / Edge and choose the DualKey from "Connect".
 
 ## Note: Connecting a Unit Puzzle
 
-The Unit Puzzle is a display-only unit and does not speak the Chain bus protocol. Nothing else can be connected to the bus a Puzzle is plugged into (either the left or the right bus is fine); the other bus works as usual. The connection is detected at boot, so plug the Puzzle in before powering the DualKey on.
+The Unit Puzzle is a display-only module and does not speak the Chain bus protocol. Nothing else can be connected to the bus a Puzzle is plugged into (either the left or the right bus is fine); the other bus works as usual. The connection is detected at boot, so plug the Puzzle in before powering the DualKey on.
 
 ## Note: Chain Angle and volume
 
