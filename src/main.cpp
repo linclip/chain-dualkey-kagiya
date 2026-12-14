@@ -1,5 +1,5 @@
 /*
- * Kagiya — Chain DualKey Custom Firmware (v0.20.0)
+ * Kagiya — Chain DualKey Custom Firmware (v0.20.1)
  *
  * Custom firmware for the M5Stack Chain DualKey. The body keys
  * and chained Chain units (Key / Encoder / Joystick / Angle,
@@ -928,7 +928,8 @@ struct DevState {
     uint16_t id = 0;
     chain_device_type_t type = CHAIN_UNKNOWN_TYPE_CODE;
     bool btnPressed = false;
-    int joyDir = 0;
+    int joyDirX = 0;  // active Joystick X direction event (3=left, 4=right, 0=none)
+    int joyDirY = 0;  // active Joystick Y direction event (1=up, 2=down, 0=none)
     int keyOrder = -1;
     uint8_t uid[12] = {0};
     bool uidOk = false;
@@ -1729,7 +1730,8 @@ static void enumerateBus(int busIdx)
         dev.id = bus.infos[i].id;
         dev.type = bus.infos[i].device_type;
         dev.btnPressed = false;
-        dev.joyDir = 0;
+        dev.joyDirX = 0;
+        dev.joyDirY = 0;
         dev.keyOrder = (dev.type == CHAIN_KEY_TYPE_CODE) ? keyOrder++ : -1;
         if (isSupported(dev.type) || isDisplay(dev.type)) {
             uint8_t op = 0;
@@ -1946,13 +1948,9 @@ static void pollJoystickDevice(int busIdx, Bus &bus, int devIdx)
         {
             int exg = (int)x * JOY_X_SIGN;
             if (abs(exg) > 50 || abs((int)y) > 50) {
-                if (abs(exg) >= abs((int)y)) {
-                    g_inputGazeX = (exg > 0) ? 1 : -1;
-                    g_inputGazeY = 0;
-                } else {
-                    g_inputGazeX = 0;
-                    g_inputGazeY = ((int)y > 0) ? -1 : 1;  // raw up is +y, screen up is -1
-                }
+                g_inputGazeX = (abs(exg) > 50) ? ((exg > 0) ? 1 : -1) : 0;
+                // raw up is +y, screen up is -1
+                g_inputGazeY = (abs((int)y) > 50) ? (((int)y > 0) ? -1 : 1) : 0;
                 g_inputGazeUntilMs = millis() + 300;
             }
         }
@@ -1990,26 +1988,31 @@ static void pollJoystickDevice(int busIdx, Bus &bus, int devIdx)
                 }
             }
         } else {
-            int dir = 0;
+            // X and Y axes are judged independently, so a diagonal
+            // tilt presses both directions at once (e.g. W+D for
+            // diagonal movement in games). Config events for
+            // directions are 1..4 (up/down/left/right).
             int ex = (int)x * JOY_X_SIGN;
-            if (abs(ex) >= abs((int)y)) {
-                if (ex >= JOY_THRESHOLD) dir = 4;
-                else if (ex <= -JOY_THRESHOLD) dir = 3;
-            } else {
-                bool up = JOY_UP_IS_NEGATIVE ? (y <= -JOY_THRESHOLD) : (y >= JOY_THRESHOLD);
-                bool down = JOY_UP_IS_NEGATIVE ? (y >= JOY_THRESHOLD) : (y <= -JOY_THRESHOLD);
-                if (up) dir = 1;
-                else if (down) dir = 2;
-            }
-            if (dir != dev.joyDir) {
-                // config events for directions are 1..4 in the same order
-                if (dev.joyDir != 0) releaseSource(chainSource(busIdx, devIdx, dev.joyDir));
-                if (dir != 0) {
-                    // a tilt moves the gaze only - no smile
-                    pressAction(chainSource(busIdx, devIdx, dir), resolveDevAction(busIdx, dev, devIdx, dir), 0, false);
-                    Serial.printf("[%s] Joystick id=%d dir=%d\n", bus.name, dev.id, dir);
-                }
-                dev.joyDir = dir;
+            int dirX = 0, dirY = 0;
+            if (ex >= JOY_THRESHOLD) dirX = 4;
+            else if (ex <= -JOY_THRESHOLD) dirX = 3;
+            bool up = JOY_UP_IS_NEGATIVE ? (y <= -JOY_THRESHOLD) : (y >= JOY_THRESHOLD);
+            bool down = JOY_UP_IS_NEGATIVE ? (y >= JOY_THRESHOLD) : (y <= -JOY_THRESHOLD);
+            if (up) dirY = 1;
+            else if (down) dirY = 2;
+            if (dirX != dev.joyDirX || dirY != dev.joyDirY) {
+                if (dev.joyDirX != 0 && dev.joyDirX != dirX)
+                    releaseSource(chainSource(busIdx, devIdx, dev.joyDirX));
+                if (dev.joyDirY != 0 && dev.joyDirY != dirY)
+                    releaseSource(chainSource(busIdx, devIdx, dev.joyDirY));
+                // a tilt moves the gaze only - no smile
+                if (dirX != 0 && dirX != dev.joyDirX)
+                    pressAction(chainSource(busIdx, devIdx, dirX), resolveDevAction(busIdx, dev, devIdx, dirX), 0, false);
+                if (dirY != 0 && dirY != dev.joyDirY)
+                    pressAction(chainSource(busIdx, devIdx, dirY), resolveDevAction(busIdx, dev, devIdx, dirY), 0, false);
+                Serial.printf("[%s] Joystick id=%d dirX=%d dirY=%d\n", bus.name, dev.id, dirX, dirY);
+                dev.joyDirX = dirX;
+                dev.joyDirY = dirY;
             }
         }
     }
@@ -2260,7 +2263,7 @@ static void handleVendorReport(const uint8_t *req)
             resp[6] = sz & 0xFF;
             resp[7] = sz >> 8;
             resp[8] = g_cfg.userConfigured;
-            resp[9] = 0;  // fw patch level (v0.20.0)
+            resp[9] = 1;  // fw patch level (v0.20.1)
             resp[10] = batteryPercent();
             resp[11] = batteryCharging() ? 1 : 0;
             break;
@@ -2540,7 +2543,7 @@ void setup()
     delay(1500);
 
     Serial.println();
-    Serial.printf("=== Kagiya v0.20.0 (Chain DualKey custom FW, %s mode) ===\n",
+    Serial.printf("=== Kagiya v0.20.1 (Chain DualKey custom FW, %s mode) ===\n",
                   g_bleMode ? "BLE" : "USB");
     Serial.printf("[Mode] switch GPIO8(BLE)=%d GPIO7(WIFI)=%d battery=%u%%\n",
                   digitalRead(PIN_SW_BLE), digitalRead(PIN_SW_WIFI), batteryPercent());
